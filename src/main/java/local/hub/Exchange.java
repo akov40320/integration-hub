@@ -31,14 +31,16 @@ class Exchange {
                 var result = response.header("X-Attempt-Id", work.attempt().toString())
                         .retrieve().body(Peer.Result.class);
                 if (result==null || !work.id().equals(result.operationId())) {
-                    tasks.failed(work,false);
+                    tasks.failed(work,"INVALID_RESULT");
                 } else {
                     tasks.apply(result,work.action(),work.attempt());
                 }
             } catch (HttpClientErrorException.NotFound absent) {
-                tasks.failed(work,check);
+                tasks.failed(work,check ? "ABSENT" : "UNCONFIRMED");
+            } catch (HttpClientErrorException.Conflict mismatch) {
+                tasks.failed(work,"CONFLICT");
             } catch (RestClientException unavailable) {
-                tasks.failed(work,false);
+                tasks.failed(work,"UNCONFIRMED");
             }
         }
     }

@@ -5,7 +5,6 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.server.ResponseStatusException;
@@ -15,24 +14,21 @@ import org.springframework.web.server.ResponseStatusException;
 class Issuer {
     private final JdbcTemplate db;
     private final Peer peer;
+    private final Issuance issuance;
 
-    Issuer(JdbcTemplate db, Peer peer) {
+    Issuer(JdbcTemplate db, Peer peer, Issuance issuance) {
+        this.issuance = issuance;
         this.db = db;
         this.peer = peer;
     }
 
     @PutMapping("/operations/{id}")
-    @Transactional
     public Peer.Result accept(@PathVariable UUID id, @RequestBody Peer.Request body,
-                              @RequestHeader("Authorization") String auth) {
+                              @RequestHeader("Authorization") String auth) throws InterruptedException {
         peer.authorize(auth);
-        int inserted = db.update("""
-                insert into operations(id,title,content) values (?,?,?) on conflict(id) do nothing
-                """, id, body.title(), body.content());
-        if (inserted == 0 && !Boolean.TRUE.equals(db.queryForObject("""
-                select title=? and content=? from operations where id=?
-                """, Boolean.class, body.title(), body.content(), id))) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        if (issuance.accept(id,body)) {
+            // Simulate a lost response after commit. The client's read timeout is 4 s.
+            Thread.sleep(5500);
         }
         return state(id);
     }
@@ -40,6 +36,7 @@ class Issuer {
     @GetMapping("/operations/{id}")
     Peer.Result lookup(@PathVariable UUID id, @RequestHeader("Authorization") String auth) {
         peer.authorize(auth);
+        if (issuance.mode().offline()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         return state(id);
     }
 
@@ -59,7 +56,7 @@ class Issuer {
     @GetMapping("/registry")
     Object registry(@RequestParam(required=false) UUID id) {
         return db.queryForList("""
-                select o.id, o.accepted_at, d.number, d.issued_at, n.delivered_at,
+                select o.id, o.accepted_at, d.number, d.issued_at, n.delivered_at,n.deliveries,n.next_at,
                     (select count(*) from execution_log e where e.operation_id=o.id) executions
                 from operations o left join documents d on d.operation_id=o.id
                 left join notifications n on n.operation_id=o.id
@@ -67,33 +64,42 @@ class Issuer {
                 """, id, id);
     }
 
-    @Scheduled(fixedDelay = 300)
-    @Transactional
-    public void issue() {
-        var ids = db.queryForList("""
-                select id from operations o where accepted_at <= now() - interval '3 seconds'
-                and not exists(select 1 from documents d where d.operation_id=o.id)
-                order by accepted_at limit 20 for update skip locked
-                """, UUID.class);
-        for (var id : ids) {
-            db.update("insert into documents(operation_id) values (?)", id);
-            db.update("insert into execution_log(operation_id) values (?)", id);
-            db.update("insert into notifications(event_id,operation_id) values (?,?)", UUID.randomUUID(),id);
-        }
+    @PutMapping("/demo/simulation")
+    Issuance.Simulation configure(@RequestHeader("Authorization") String auth,
+                                  @RequestBody Issuance.Simulation config) {
+        peer.authorize(auth);
+        if (config.delaySeconds()<0 || config.delaySeconds()>3600)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        db.update("update simulation set offline=?,lose_next_reply=?,delay_seconds=?",
+                config.offline(),config.loseNextReply(),config.delaySeconds());
+        return issuance.mode();
+    }
+
+    @PostMapping("/demo/replay/{id}")
+    void replay(@PathVariable UUID id, @RequestParam(defaultValue="false") boolean stale,
+                @RequestHeader("Authorization") String auth) {
+        peer.authorize(auth);
+        var result = state(id);
+        if (result.number()==null || issuance.mode().offline())
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        notifyHub(stale ? new Peer.Result(id,1,null,null,UUID.randomUUID()) : result);
+    }
+
+    private void notifyHub(Peer.Result result) {
+        peer.http.post().uri("/internal/results").body(result).retrieve().toBodilessEntity();
     }
 
     @Scheduled(fixedDelay = 300)
     public void deliver() {
-        var ids = db.queryForList("""
-                select operation_id from notifications where next_at <= now() and delivered_at is null
-                order by next_at limit 10
-                """, UUID.class);
-        for (var id : ids) {
+        if (issuance.mode().offline()) return;
+        for (int i=0; i<10; i++) {
+            var pending = issuance.take();
+            if (pending==null) return;
             try {
-                peer.http.post().uri("/internal/results").body(state(id)).retrieve().toBodilessEntity();
-                db.update("update notifications set delivered_at=now(),next_at=null where operation_id=?", id);
+                notifyHub(state(pending.id()));
+                issuance.finish(pending,true);
             } catch (RestClientException unavailable) {
-                db.update("update notifications set next_at=now()+interval '5 seconds' where operation_id=?", id);
+                issuance.finish(pending,false);
             }
         }
     }

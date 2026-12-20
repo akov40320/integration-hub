@@ -65,16 +65,23 @@ class Api {
     Object detail(HttpSession session, @PathVariable UUID id) {
         var user = current(session);
         var rows = db.queryForList("""
-                select id,title,status,created_at,document_number,issued_at,
+                select id,title,status,created_at,document_number,issued_at,failures,discrepancy,next_at,
                        case when owner_id=? then content end as content
                 from tasks where id=? and (owner_id=? or ?)
                 """,user.id(),id,user.id(),user.operator());
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         var task = rows.get(0);
         task.put("events",db.queryForList("""
-                select kind,at from history where task_id=? order by id
+                select kind,at,actor,correlation_id,external_version from history where task_id=? order by id
                 """,id));
         return task;
+    }
+
+    @PostMapping(value="/tasks/{id}/retry", headers="X-Hub=1")
+    Object retry(HttpSession session, @PathVariable UUID id) {
+        User user = current(session);
+        if (!user.operator()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return Map.of("outcome", tasks.expedite(id,user.id()));
     }
 
     @GetMapping("/report")
