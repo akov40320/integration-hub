@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOME = Path(os.environ.get("CODEX_HOME", Path.home() / ".codex"))
 DATA = ROOT / ".session-data"
 STAGE = DATA / "review"
+LOCAL_FILTER = DATA / "redact.txt"
 CALLS = {"function_call", "custom_tool_call"}
 FIELDS = {
     "session_meta": "id timestamp originator cli_version parent_thread_id forked_from_id agent_path",
@@ -43,6 +44,10 @@ def clean(text):
     for path, replacement in [(str(ROOT), "<PROJECT>"), (str(Path.home()), "<HOME>")]:
         for sep in (r"\\" + r"\\", r"\\", "\\", "/"):
             text = re.sub(re.escape(path.replace("\\", sep)), replacement, text, flags=re.I)
+    if LOCAL_FILTER.exists():
+        for literal in LOCAL_FILTER.read_text(encoding="utf-8-sig").splitlines():
+            if literal.strip():
+                text = text.replace(literal, "[redacted]")
     patterns = [
         r"(?i)\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b",
         r"(?i)\b(?:user-|acct_|page_space_|page_|org-)[\w-]{12,}",
@@ -79,8 +84,11 @@ def discover():
                 line = stream.readline()
             if not line.strip():
                 continue
-            row = json.loads(line)
-            if row["type"] == "session_meta":
+            try:
+                row = json.loads(line)
+            except (ValueError, UnicodeError):
+                continue
+            if isinstance(row, dict) and row.get("type") == "session_meta":
                 m = row["payload"]
                 headers.setdefault(m["id"], (path, m))
     selected = {i for i, (_, m) in headers.items()
@@ -191,8 +199,12 @@ def pack(url):
     if registry["commit"] != git("rev-parse","HEAD") or git("status","--porcelain"):
         raise SystemExit("Commit changes and refresh the snapshot first.")
     sessions = registry["sessions"]
-    if {r["id"] for r in sessions} != {m["id"] for _, m in discover()}:
+    sources = discover()
+    if {r["id"] for r in sessions} != {m["id"] for _, m in sources}:
         raise SystemExit("Session list changed. Refresh the snapshot.")
+    cutoff = datetime.fromisoformat(registry["snapshot_at"]).timestamp()
+    if any(path.stat().st_mtime > cutoff for path, _ in sources):
+        raise SystemExit("A log was updated. Refresh and review the snapshot.")
     files = ["README.md", "interventions.md"]
     for r in sessions:
         if not all(r["annotation"].get(k) for k in ("task","stage","outcome")) or not r["ended_at"]:
