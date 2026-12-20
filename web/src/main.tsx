@@ -50,6 +50,15 @@ type Task = {
     at: string;
     correlation_id?: string;
     actor: string;
+    source?: string;
+    external_version?: number;
+    prior_status?: string;
+    prior_number?: number;
+    prior_issued_at?: string;
+    incoming_status?: string;
+    incoming_number?: number;
+    incoming_issued_at?: string;
+    incoming_event?: string;
   }[];
 };
 const problems: Record<string, string> = {
@@ -88,7 +97,7 @@ async function api(url: string, options: RequestInit = {}) {
   return res.json();
 }
 
-function App() {
+export function App() {
   const [user, setUser] = useState<User>();
   const [failed, setFailed] = useState(false);
   const [menu, setMenu] = useState(false);
@@ -186,8 +195,22 @@ function Workspace({
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
   const draftKey = "submission-" + user.id;
-  const draft = JSON.parse(localStorage.getItem(draftKey) || "null");
-  const [open, setOpen] = useState(!!draft);
+  const [saved, setSaved] = useState(() => draftsFor(draftKey));
+  const [resume, setResume] = useState<Draft>();
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    function update() {
+      setSaved(draftsFor(draftKey));
+    }
+    window.addEventListener("storage", update);
+    return () => window.removeEventListener("storage", update);
+  }, [draftKey]);
+  function closeForm() {
+    setOpen(false);
+    setResume(undefined);
+    setCorrection(undefined);
+    setSaved(draftsFor(draftKey));
+  }
   const [rev, refresh] = useState(0);
   const [ready, setReady] = useState(false);
   const path =
@@ -341,6 +364,27 @@ function Workspace({
             </button>
           )}
         </div>
+        {!user.operator && !report && (
+          <>
+            {saved.warning && <p role="alert">{saved.warning}</p>}
+            {saved.items.map((d) => (
+              <div className="pending" key={d.key}>
+                <div>
+                  <strong>Ответ не получен</strong>
+                  <p>{d.title}</p>
+                </div>
+                <button
+                  onClick={() => {
+                    setResume(d);
+                    setOpen(true);
+                  }}
+                >
+                  Проверить отправку <ArrowRight />
+                </button>
+              </div>
+            ))}
+          </>
+        )}
         {queue && (
           <div className="segments">
             <button
@@ -655,12 +699,14 @@ function Workspace({
         <Create
           storage={draftKey}
           original={correction}
-          close={() => setOpen(false)}
+          initial={resume}
+          hasOthers={saved.items.length > 0}
+          close={closeForm}
           done={(id) => {
-            setOpen(false);
+            closeForm();
             setPage(1);
             select(id);
-            setQuery("");
+            setQuery(resume || correction ? id : "");
             refresh(rev + 1);
           }}
         />
@@ -691,9 +737,53 @@ const eventLabels: Record<string, string> = {
   RECONCILED: "Расхождение устранено",
   MANUAL_QUEUED: "Оператор запросил сверку",
   MANUAL_BUSY: "Запрос оператора во время обработки",
-  MANUAL_FINISHED: "Выпуск уже подтверждён",
+  MANUAL_FINISHED: "Обработка уже завершена",
+  MANUAL_ISSUED: "Выпуск уже подтверждён",
+  MANUAL_REJECTED: "Документ отклонён. Повтор остановлен",
 };
 
+const historyDate = (stamp: string) =>
+  new Date(stamp).toLocaleString("ru-RU", {
+    timeZone: "UTC",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }) + " UTC";
+const sourceLabels: Record<string, string> = {
+  SEND: "Отправка",
+  CHECK: "Сверка",
+  CALLBACK: "Уведомление",
+};
+const states: Record<string, string> = {
+  ACCEPTED: "Принято",
+  QUEUED: "Ожидает отправки",
+  REJECTED: "Отказ",
+  ABSENT: "Запись отсутствует",
+  CONFLICT: "Конфликт данных",
+  ISSUED: "Выпуск",
+};
+function describeResult(status: string, num?: number, at?: string) {
+  return [
+    states[status] || status,
+    num && "№ " + num,
+    at &&
+      historyDate(at).replace(
+        " UTC",
+        "." + new Date(at).toISOString().slice(20, 23) + " UTC",
+      ),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+function referenceLabel(kind: string, source?: string) {
+  if (kind === "CREATED") return "Ключ";
+  if (kind === "CORRECTED") return "Исправление";
+  if (source === "CALLBACK" || kind.startsWith("CALLBACK_")) return "Событие";
+  return "Попытка";
+}
 function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
@@ -734,9 +824,11 @@ function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
       setMessage(
         outcome === "BUSY"
           ? "Обработка уже идёт"
-          : outcome === "FINISHED"
-            ? "Выпуск уже подтверждён"
-            : "Сверка запланирована",
+          : outcome === "ISSUED"
+            ? eventLabels.MANUAL_ISSUED
+            : outcome === "REJECTED"
+              ? eventLabels.MANUAL_REJECTED
+              : "Сверка запланирована",
       );
       refresh();
     } catch {
@@ -752,7 +844,7 @@ function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
           <strong>{problems[task.problem]}</strong>
           {task.deferred && task.deferred_until && (
             <>
-              <div>Отложено до {date(task.deferred_until)} UTC</div>
+              <div>Отложено до {historyDate(task.deferred_until)}</div>
               <p>{task.defer_reason}</p>
             </>
           )}
@@ -812,6 +904,7 @@ function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
           <button className="primary" disabled={busy} onClick={retry}>
             Сверить и повторить при необходимости
           </button>
+          <small>Плановая проверка · {historyDate(task.next_at)}</small>
           {task.failures > 0 && <small>Ошибок подряд · {task.failures}</small>}
         </>
       )}
@@ -824,7 +917,7 @@ function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
             .reverse()
             .map((e, i) => (
               <li key={i} title={e.correlation_id}>
-                <time>{new Date(e.at).toISOString().slice(11, 19)}</time>
+                <time dateTime={e.at}>{historyDate(e.at)}</time>
                 <span>
                   {eventLabels[e.kind] ||
                     (e.kind.endsWith("_LATE")
@@ -833,13 +926,51 @@ function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
                   <small>
                     {e.actor === "operator"
                       ? "Оператор"
-                      : e.kind === "CREATED"
-                        ? "Инициатор"
-                        : "Система"}
-                    {e.correlation_id && " · " + e.correlation_id.slice(0, 8)}
+                      : e.actor in people
+                        ? people[e.actor as keyof typeof people]
+                        : e.kind === "CREATED"
+                          ? "Инициатор"
+                          : "Система"}
+                    {e.source && " · " + (sourceLabels[e.source] || e.source)}
+                    {e.external_version && " · v" + e.external_version}
+                    {e.correlation_id &&
+                      " · " +
+                        referenceLabel(e.kind, e.source) +
+                        " " +
+                        e.correlation_id.slice(0, 8)}
                   </small>
+                  {e.prior_status &&
+                    (e.kind === "CONFLICT" ||
+                      e.kind === "RECONCILED" ||
+                      e.kind === "ABSENT" ||
+                      e.kind.endsWith("_STALE")) && (
+                      <small>
+                        Было ·{" "}
+                        {describeResult(
+                          e.prior_status,
+                          e.prior_number,
+                          e.prior_issued_at,
+                        )}
+                      </small>
+                    )}
+                  {e.incoming_status && (
+                    <small>
+                      Получено ·{" "}
+                      {describeResult(
+                        e.incoming_status,
+                        e.incoming_number,
+                        e.incoming_issued_at,
+                      )}
+                    </small>
+                  )}
+                  {e.incoming_event &&
+                    e.incoming_event !== e.correlation_id && (
+                      <small title={e.incoming_event}>
+                        Событие · {e.incoming_event.slice(0, 8)}
+                      </small>
+                    )}
                   {e.note && <small>{e.note}</small>}
-                  {e.deadline && <small>До {date(e.deadline)} UTC</small>}
+                  {e.deadline && <small>До {historyDate(e.deadline)}</small>}
                 </span>
               </li>
             ))}
@@ -849,29 +980,97 @@ function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
   );
 }
 
+type Draft = {
+  key: string;
+  correctionOf?: string;
+  title: string;
+  content: string;
+};
+function draftsFor(prefix: string) {
+  const items: Draft[] = [];
+  let warning = "";
+  try {
+    for (const name of Object.keys(localStorage)) {
+      if (name !== prefix && !name.startsWith(prefix + ":")) continue;
+      try {
+        const d = JSON.parse(localStorage.getItem(name) || "null");
+        if (
+          typeof d?.key !== "string" ||
+          typeof d.title !== "string" ||
+          typeof d.content !== "string" ||
+          (name !== prefix && name !== prefix + ":" + d.key)
+        )
+          throw Error();
+        items.push(d);
+      } catch {
+        warning =
+          "Не удалось прочитать одну из сохранённых отправок. Проверьте реестр.";
+      }
+    }
+  } catch {
+    warning =
+      "Хранилище браузера недоступно. Для безопасной отправки разрешите сохранение данных.";
+  }
+  return { items, warning };
+}
+
 function Create({
   original,
   storage,
+  initial,
   close,
   done,
+  hasOthers,
 }: {
   original?: Task;
   storage: string;
+  initial?: Draft;
   close: () => void;
   done: (id: string) => void;
+  hasOthers: boolean;
 }) {
   const modal = useRef<HTMLDialogElement>(null);
-  const [pending, setPending] = useState(() =>
-    JSON.parse(localStorage.getItem(storage) || "null"),
-  );
+  const [pending, setPending] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [blocked, setBlocked] = useState(false);
+  const [ack, setAck] = useState(false);
   useEffect(() => {
     modal.current?.showModal();
   }, []);
+  function forget(d: Draft) {
+    try {
+      localStorage.removeItem(storage + ":" + d.key);
+      // A pre-upgrade browser may still have the single legacy slot.
+      if (JSON.parse(localStorage.getItem(storage) || "null")?.key === d.key)
+        localStorage.removeItem(storage);
+    } catch {
+      /* Keeping a key is safe. A later lookup returns the same task. */
+    }
+  }
+  async function check() {
+    if (!pending || busy) return;
+    setBusy(true);
+    try {
+      const { id } = await api(
+        "submissions/" + encodeURIComponent(pending.key),
+        { signal: AbortSignal.timeout(10000) },
+      );
+      forget(pending);
+      done(id);
+    } catch (e) {
+      setError(
+        String(e) === "Error: 404"
+          ? "Задание пока не найдено. Повторите отправку с тем же ключом."
+          : "Проверить отправку не удалось. Попробуйте ещё раз.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || blocked || (!pending && hasOthers && !ack)) return;
     const form = new FormData(event.currentTarget);
     const draft = pending || {
       key: crypto.randomUUID(),
@@ -883,9 +1082,19 @@ function Create({
       setError("Заполните название и содержание");
       return;
     }
-    localStorage.setItem(storage, JSON.stringify(draft));
+    if (!pending) {
+      try {
+        localStorage.setItem(storage + ":" + draft.key, JSON.stringify(draft));
+      } catch {
+        setError(
+          "Не удалось сохранить ключ. Задание не отправлено. Проверьте хранилище браузера.",
+        );
+        return;
+      }
+    }
     setBusy(true);
     setPending(draft);
+    setError("");
     try {
       const { id } = await api("tasks", {
         method: "POST",
@@ -899,29 +1108,43 @@ function Create({
         body: JSON.stringify({ title: draft.title, content: draft.content }),
         signal: AbortSignal.timeout(10000),
       });
-      localStorage.removeItem(storage);
+      forget(draft);
       done(id);
     } catch (e) {
-      if (["Error: 400", "Error: 409"].includes(String(e))) {
-        setError("Задание отклонено. Проверьте данные.");
-        localStorage.removeItem(storage);
-        setPending(null);
+      const status = String(e);
+      if (["Error: 400", "Error: 404", "Error: 409"].includes(status)) {
+        forget(draft);
+        setBlocked(true);
+        setError(
+          status === "Error: 409" && draft.correctionOf
+            ? "У исходного задания уже есть исправление. Откройте его из карточки."
+            : "Задание не принято. Проверьте данные и реестр перед новой отправкой.",
+        );
       } else
-        setError("Ответ не получен. Повтор сохранит тот же идентификатор.");
+        setError(
+          "Ответ не получен. Проверьте отправку или повторите её с тем же ключом.",
+        );
     } finally {
       setBusy(false);
     }
   }
   return (
-    <dialog ref={modal} onCancel={close}>
+    <dialog ref={modal} onCancel={(e) => (busy ? e.preventDefault() : close())}>
       <form onSubmit={submit}>
         <div className="intro">
           <h2>
             {original || pending?.correctionOf
               ? "Исправление документа"
-              : "Новое задание"}
+              : pending
+                ? "Проверка отправки"
+                : "Новое задание"}
           </h2>
-          <button type="button" onClick={close} aria-label="Закрыть">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={close}
+            aria-label="Закрыть"
+          >
             <X />
           </button>
         </div>
@@ -950,17 +1173,59 @@ function Create({
           />
         </label>
         {error && <p role="alert">{error}</p>}
-        <button className="primary" disabled={busy}>
-          {busy
-            ? "Отправляем…"
-            : pending
-              ? "Повторить отправку"
-              : "Отправить на выпуск"}{" "}
-          <ArrowRight />
-        </button>
+        {!pending && hasOthers && (
+          <label className="ack">
+            <input
+              type="checkbox"
+              checked={ack}
+              onChange={(e) => setAck(e.target.checked)}
+            />
+            Предыдущий документ мог быть выпущен. Хочу создать отдельное
+            поручение.
+          </label>
+        )}
+        {blocked ? (
+          <button
+            type="button"
+            className="primary"
+            onClick={() =>
+              pending?.correctionOf ? done(pending.correctionOf) : close()
+            }
+          >
+            {pending?.correctionOf
+              ? "Открыть исходное задание"
+              : "Вернуться в реестр"}
+          </button>
+        ) : (
+          <>
+            {pending && (
+              <button
+                className="primary"
+                disabled={busy}
+                type="button"
+                onClick={check}
+              >
+                Проверить отправку
+              </button>
+            )}
+            <button
+              type="submit"
+              className={pending ? "secondary" : "primary"}
+              disabled={busy || (!pending && hasOthers && !ack)}
+            >
+              {busy
+                ? "Ожидаем ответ…"
+                : pending
+                  ? "Повторить отправку"
+                  : "Отправить на выпуск"}{" "}
+              <ArrowRight />
+            </button>
+          </>
+        )}
       </form>
     </dialog>
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+const root = document.getElementById("root");
+if (root) createRoot(root).render(<App />);

@@ -692,3 +692,58 @@ form .primary {
     display: none;
   }
 }
+.pending {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid #eed39b;
+  background: #fff8e9;
+  padding: 16px 20px;
+  border-radius: 12px;
+  margin-bottom: 16px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.pending p {
+  margin: 4px 0 0;
+}
+.pending button,
+.secondary {
+  color: var(--teal);
+  font-weight: 650;
+}
+.secondary {
+  margin: 16px auto 0;
+}
+form label.ack {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  line-height: 1.55;
+  font-weight: 500;
+}
+.ack input {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--teal);
+}
+.exchange li {
+  display: grid;
+  gap: 4px;
+}
+.exchange time {
+  font-size: 12px;
+  color: #516378;
+}
+.exchange li span {
+  min-width: 0;
+}
+.exchange li small,
+.exchange > small {
+  display: block;
+  line-height: 1.5;
+  margin: 5px 0;
+}
