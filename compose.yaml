@@ -1,0 +1,45 @@
+name: integration-hub
+x-server: &server
+  image: eclipse-temurin:17-jre-alpine
+  command: ["java", "-Xmx256m", "-jar", "/app/hub.jar"]
+  depends_on:
+    db:
+      condition: service_healthy
+  volumes:
+    - ./target/hub.jar:/app/hub.jar:ro
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: ${DB_ADMIN:?run tools/setup.py}
+      HUB_DB: ${HUB_DB:?run tools/setup.py}
+      ISSUER_DB: ${ISSUER_DB:?run tools/setup.py}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  hub:
+    <<: *server
+    ports: ["127.0.0.1:18080:8080"]
+    volumes:
+      - ./target/hub.jar:/app/hub.jar:ro
+      - ./web/dist:/app/web:ro
+    environment:
+      SPRING_PROFILES_ACTIVE: hub
+      SPRING_DATASOURCE_PASSWORD: ${HUB_DB}
+      PEER_URL: http://issuer:8080
+      SERVICE_TOKEN: ${SERVICE_TOKEN:?run tools/setup.py}
+  issuer:
+    <<: *server
+    ports: ["127.0.0.1:18081:8080"]
+    environment:
+      SPRING_PROFILES_ACTIVE: issuer
+      SPRING_DATASOURCE_PASSWORD: ${ISSUER_DB}
+      PEER_URL: http://hub:8080
+      SERVICE_TOKEN: ${SERVICE_TOKEN}
+volumes:
+  pgdata:

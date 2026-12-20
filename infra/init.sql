@@ -1,0 +1,8 @@
+\getenv hub_pwd HUB_DB
+\getenv issuer_pwd ISSUER_DB
+CREATE ROLE hub LOGIN PASSWORD :'hub_pwd';
+CREATE ROLE issuer LOGIN PASSWORD :'issuer_pwd';
+CREATE DATABASE hub OWNER hub;
+CREATE DATABASE issuer OWNER issuer;
+REVOKE ALL ON DATABASE hub FROM PUBLIC;
+REVOKE ALL ON DATABASE issuer FROM PUBLIC;
