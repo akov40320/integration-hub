@@ -539,3 +539,156 @@ form .primary {
 .exchange time {
   font-variant-numeric: tabular-nums;
 }
+.badge {
+  border-radius: 20px;
+  padding: 1px 7px;
+  background: #ffe8d2;
+  color: #964809;
+  font-size: 12px;
+}
+.segments,
+.options,
+.paging {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.segments {
+  margin-bottom: 20px;
+  flex-wrap: wrap;
+}
+.segments button,
+.options button {
+  background: white;
+  border-radius: 9px;
+  border: 1px solid #d5dee6;
+  padding: 10px 14px;
+}
+.segments .chosen,
+.options button[aria-pressed="true"] {
+  color: #006056;
+  border-color: var(--teal);
+  background: #e6f6f1;
+}
+.paging {
+  border-top: 1px solid var(--line);
+  padding: 14px 22px;
+  gap: 16px;
+}
+.paging small {
+  margin-right: auto;
+}
+.paging button,
+.related,
+.later {
+  font-size: 13px;
+  color: var(--teal);
+}
+.paging button:disabled {
+  cursor: auto;
+  opacity: 0.4;
+}
+.rejected {
+  background: #ffebea;
+  color: #a8322a;
+}
+.rejection .primary,
+.related,
+.later {
+  margin-top: 12px;
+  white-space: normal;
+}
+.problem {
+  border-radius: 10px;
+  background: #fff5e3;
+  padding: 14px;
+  margin-bottom: 15px;
+  display: grid;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.problem.snoozed {
+  background: #edf2fb;
+}
+.problem p,
+.problem div {
+  font-size: 13px;
+}
+.problem .later {
+  margin: 4px 0 0;
+  justify-self: start;
+}
+.options {
+  margin: 10px 0 14px;
+  gap: 4px;
+}
+.options button {
+  font-size: 12px;
+  padding: 8px 2px;
+  flex: 1;
+}
+.problem form {
+  min-width: 0;
+}
+.problem textarea {
+  min-height: 65px;
+  width: 100%;
+}
+.problem form label {
+  margin-bottom: 4px;
+  display: block;
+  font-size: 13px;
+}
+.problem form button[type="submit"] {
+  margin-bottom: 10px;
+}
+.problem form > button:last-child {
+  width: 100%;
+  font-size: 13px;
+}
+.exchange li small {
+  overflow-wrap: anywhere;
+}
+.related {
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+@media (max-width: 980px) {
+  .bar,
+  nav {
+    gap: 16px;
+  }
+  nav button {
+    font-size: 13px;
+    gap: 4px;
+  }
+  .identity span {
+    display: none;
+  }
+}
+@media (max-width: 680px) {
+  .bar {
+    height: auto;
+    flex-wrap: wrap;
+    gap: 0;
+    padding-top: 14px;
+  }
+  nav {
+    order: 3;
+    width: 100%;
+    height: 50px;
+    justify-content: space-between;
+    gap: 4px;
+  }
+  .segments button {
+    font-size: 12px;
+    padding: 9px;
+    gap: 5px;
+  }
+}
+@media (max-width: 400px) {
+  nav button svg,
+  .segments svg {
+    display: none;
+  }
+}

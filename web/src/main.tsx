@@ -14,6 +14,9 @@ import {
   Search,
   X,
   ChartNoAxesColumn,
+  AlertCircle,
+  ListChecks,
+  AlarmClock,
   Layers3,
 } from "lucide-react";
 import "@fontsource-variable/manrope";
@@ -31,13 +34,32 @@ type Task = {
   failures: number;
   discrepancy: boolean;
   next_at?: string;
+  problem?: string;
+  deferred: boolean;
+  deferred_until?: string;
+  defer_reason?: string;
+  revision: number;
+  rejection?: string;
+  correction_of?: string;
+  corrected?: boolean;
+  corrections?: Task[];
   events?: {
+    note?: string;
+    deadline?: string;
     kind: string;
     at: string;
     correlation_id?: string;
     actor: string;
   }[];
 };
+const problems: Record<string, string> = {
+  WAITING: "Ожидание более 5 минут",
+  FAILURES: "Ошибки обмена",
+  UNREADABLE: "Нечитаемый результат",
+  CONFLICT: "Расхождение данных",
+  FOLLOW_UP: "Повторная проверка",
+};
+type Scope = "all" | "active" | "deferred" | "report";
 const people = {
   anna: "Анна Волкова",
   ivan: "Иван Орлов",
@@ -52,10 +74,15 @@ const date = (value: string) =>
     hour: "2-digit",
     minute: "2-digit",
   });
+let viewer = "";
 async function api(url: string, options: RequestInit = {}) {
   const res = await fetch("/api/" + url, {
     ...options,
-    headers: { "X-Hub": "1", ...options.headers },
+    headers: {
+      "X-Hub": "1",
+      ...(viewer ? { "X-Viewer": viewer } : {}),
+      ...options.headers,
+    },
   });
   if (!res.ok) throw new Error(String(res.status));
   return res.json();
@@ -66,6 +93,7 @@ function App() {
   const [failed, setFailed] = useState(false);
   const [menu, setMenu] = useState(false);
   async function login(id?: string) {
+    viewer = "";
     setFailed(false);
     setMenu(false);
     setUser(undefined);
@@ -73,6 +101,7 @@ function App() {
       const data = id
         ? await api("demo/" + id, { method: "POST" })
         : await api("me");
+      viewer = data.id;
       setUser(data);
     } catch (error) {
       if (!id && String(error) === "Error: 401") return login("anna");
@@ -137,7 +166,17 @@ function Workspace({
   user: User;
   account: React.ReactNode;
 }) {
-  const [report, setReport] = useState(false);
+  const [scope, setScope] = useState<Scope>("all");
+  const report = scope === "report",
+    queue = scope === "active" || scope === "deferred";
+  const [page, setPage] = useState(1);
+  const [stats, setStats] = useState({
+    total: 0,
+    matches: 0,
+    generated: "",
+    counts: { active: 0, deferred: 0 },
+  });
+  const [correction, setCorrection] = useState<Task>();
   const [from, setFrom] = useState(day.slice(0, 8) + "01");
   const [to, setTo] = useState(day);
   const [query, setQuery] = useState("");
@@ -151,11 +190,14 @@ function Workspace({
   const [open, setOpen] = useState(!!draft);
   const [rev, refresh] = useState(0);
   const [ready, setReady] = useState(false);
-  const path = report ? "report?from=" + from + "&to=" + to : "tasks";
-  const filter = (t: Task) =>
-    (t.title + " " + (t.document_number || ""))
-      .toLowerCase()
-      .includes(query.trim().toLowerCase());
+  const path =
+    "register?" +
+    new URLSearchParams({
+      scope,
+      q: query,
+      page: String(page),
+      ...(report ? { from, to } : {}),
+    });
   useEffect(() => {
     let live = true;
     let timer: number;
@@ -168,17 +210,24 @@ function Workspace({
       }
       let list: Task[] = [];
       try {
-        list = await api(path);
-        const matches = list.filter(filter);
-        const id = matches.find((t) => t.id === selected)?.id || matches[0]?.id;
+        const res = await api(path);
+        list = res.rows;
+        const id = list.find((t) => t.id === selected)?.id || list[0]?.id;
         const current = id ? await api("tasks/" + id) : undefined;
         if (!live) return;
         setRows(list);
+        setStats(res);
+        setPage(res.page);
         setTask(current);
         setReady(true);
         setError("");
       } catch (e) {
         if (!live) return;
+        if (String(e) === "Error: 401") {
+          setRows([]);
+          setTask(undefined);
+          setReady(false);
+        }
         setError(
           String(e) === "Error: 401"
             ? "Сессия истекла. Обновите страницу."
@@ -188,7 +237,11 @@ function Workspace({
       if (live)
         timer = window.setTimeout(
           read,
-          list?.some((t) => !t.document_number) ? 900 : 5000,
+          list.some((t) => t.status === "QUEUED" || t.status === "ACCEPTED")
+            ? 1400
+            : user.operator
+              ? 3000
+              : 5000,
         );
     }
     void read();
@@ -197,16 +250,23 @@ function Workspace({
       clearTimeout(timer);
     };
   }, [path, selected, rev, query]);
-  function switchTab(value: boolean) {
-    if (report === value) return;
-    setReport(value);
+  function switchTab(value: Scope) {
+    if (scope === value) return;
+    setScope(value);
+    setPage(1);
     select("");
     setQuery("");
     setRows([]);
     setTask(undefined);
     setReady(false);
   }
-  const visible = rows.filter(filter);
+  function related(id: string) {
+    setScope("all");
+    setPage(1);
+    setQuery(id);
+    select(id);
+  }
+  const visible = rows;
   return (
     <>
       <header>
@@ -219,15 +279,27 @@ function Workspace({
           </div>
           <nav>
             <button
-              className={!report ? "on" : ""}
-              onClick={() => switchTab(false)}
+              className={scope === "all" ? "on" : ""}
+              onClick={() => switchTab("all")}
             >
               <Files />
               Задания
             </button>
+            {user.operator && (
+              <button
+                className={queue ? "on" : ""}
+                onClick={() => switchTab("active")}
+              >
+                <ListChecks />
+                Проблемы
+                {stats.counts.active > 0 && (
+                  <b className="badge">{stats.counts.active}</b>
+                )}
+              </button>
+            )}
             <button
               className={report ? "on" : ""}
-              onClick={() => switchTab(true)}
+              onClick={() => switchTab("report")}
             >
               <ChartNoAxesColumn />
               Отчёт
@@ -240,25 +312,53 @@ function Workspace({
         <div className="intro">
           <div>
             <h1>
-              {report
-                ? "Отчёт о выпуске"
-                : user.operator
-                  ? "Все задания"
-                  : "Мои задания"}
+              {queue
+                ? "Проблемы обмена"
+                : report
+                  ? "Отчёт о выпуске"
+                  : user.operator
+                    ? "Все задания"
+                    : "Мои задания"}
             </h1>
             <p>
-              {report
-                ? "По дате фактического выпуска · UTC"
-                : "Выпуск документов и отслеживание результатов"}
+              {queue
+                ? "Отсрочка меняет очередь оператора. Автоматическая сверка продолжается."
+                : report
+                  ? "По дате фактического выпуска · UTC"
+                  : "Выпуск документов и отслеживание результатов"}
             </p>
           </div>
           {!user.operator && !report && (
-            <button className="primary" onClick={() => setOpen(true)}>
+            <button
+              className="primary"
+              onClick={() => {
+                setCorrection(undefined);
+                setOpen(true);
+              }}
+            >
               <Plus />
               Новое задание
             </button>
           )}
         </div>
+        {queue && (
+          <div className="segments">
+            <button
+              className={scope === "active" ? "chosen" : ""}
+              onClick={() => switchTab("active")}
+            >
+              <AlertCircle />
+              Активные · {stats.counts.active}
+            </button>
+            <button
+              className={scope === "deferred" ? "chosen" : ""}
+              onClick={() => switchTab("deferred")}
+            >
+              <AlarmClock />
+              Отложенные · {stats.counts.deferred}
+            </button>
+          </div>
+        )}
         {error && <p role="alert">{error}</p>}
         {report && (
           <section className="period">
@@ -267,7 +367,10 @@ function Workspace({
               <input
                 type="date"
                 value={from}
-                onChange={(e) => setFrom(e.target.value)}
+                onChange={(e) => {
+                  setPage(1);
+                  setFrom(e.target.value);
+                }}
               />
             </label>
             <label>
@@ -275,10 +378,15 @@ function Workspace({
               <input
                 type="date"
                 value={to}
-                onChange={(e) => setTo(e.target.value)}
+                onChange={(e) => {
+                  setPage(1);
+                  setTo(e.target.value);
+                }}
               />
             </label>
-            <strong>Выпущено за период · {error ? "—" : rows.length}</strong>
+            <strong>
+              Выпущено за период · {error || !ready ? "—" : stats.total}
+            </strong>
           </section>
         )}
         <div className="grid">
@@ -287,14 +395,21 @@ function Workspace({
               <Search />
               <input
                 aria-label="Поиск"
-                placeholder="Поиск по названию или номеру"
+                maxLength={200}
+                placeholder="Название, номер или ID операции"
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setPage(1);
+                  setQuery(e.target.value);
+                }}
               />
             </div>
             <div className="head row">
               <span>Документ</span>
-              <span>{report ? "Выпущен" : "Создано"}, UTC</span>
+              <span>
+                {scope === "deferred" ? "До" : report ? "Выпущен" : "Создано"},
+                UTC
+              </span>
               <span>Статус</span>
             </div>
             {visible.map((t) => (
@@ -313,17 +428,38 @@ function Workspace({
                   <div>
                     <strong>{t.title}</strong>
                     <small>
-                      {t.document_number
-                        ? "№ " + t.document_number
-                        : "Ожидает номера"}
+                      {queue && t.problem
+                        ? problems[t.problem]
+                        : t.status === "REJECTED"
+                          ? t.corrected
+                            ? "Исправление отправлено"
+                            : "Требуется исправление"
+                          : t.document_number
+                            ? "№ " + t.document_number
+                            : "Ожидает номера"}
                     </small>
                   </div>
                 </div>
-                <time>{date(report ? t.issued_at : t.created_at)}</time>
-                <span className={t.document_number ? "pill success" : "pill"}>
-                  {t.document_number ? <CircleCheck /> : <Clock3 />}
-                  {t.document_number ? "Выполнено" : "В работе"}
-                </span>
+                <time>
+                  {date(
+                    scope === "deferred" && t.deferred_until
+                      ? t.deferred_until
+                      : report
+                        ? t.issued_at
+                        : t.created_at,
+                  )}
+                </time>
+                {t.status === "REJECTED" ? (
+                  <span className="pill rejected">
+                    <AlertCircle />
+                    Отклонено
+                  </span>
+                ) : (
+                  <span className={t.document_number ? "pill success" : "pill"}>
+                    {t.document_number ? <CircleCheck /> : <Clock3 />}
+                    {t.document_number ? "Выполнено" : "В работе"}
+                  </span>
+                )}
               </button>
             ))}
             {!visible.length && (
@@ -334,12 +470,40 @@ function Workspace({
                     ? "Загрузка…"
                     : query
                       ? "Ничего не найдено"
-                      : report
-                        ? "Нет выпусков за период"
-                        : "Заданий пока нет"}
+                      : queue
+                        ? scope === "active"
+                          ? "Нет активных проблем"
+                          : "Нет отложенных проблем"
+                        : report
+                          ? "Нет выпусков за период"
+                          : "Заданий пока нет"}
                 </h3>
                 {ready && !report && !query && !user.operator && (
                   <p>Создайте задание для выпуска первого документа.</p>
+                )}
+              </div>
+            )}
+            {ready && stats.matches > 0 && (
+              <div className="paging">
+                <small>
+                  {20 * (page - 1) + 1}–{20 * (page - 1) + visible.length} из{" "}
+                  {stats.matches}
+                </small>
+                {stats.matches > 20 && (
+                  <>
+                    <button
+                      disabled={page === 1}
+                      onClick={() => setPage(page - 1)}
+                    >
+                      Назад
+                    </button>
+                    <button
+                      disabled={page * 20 >= stats.matches}
+                      onClick={() => setPage(page + 1)}
+                    >
+                      Далее
+                    </button>
+                  </>
                 )}
               </div>
             )}
@@ -348,33 +512,86 @@ function Workspace({
             <h2>Карточка задания</h2>
             {task ? (
               <div className="body">
-                <div
-                  className={"result " + (task.document_number ? "issued" : "")}
-                  aria-live="polite"
-                >
-                  {task.document_number ? (
-                    <FileCheck2 size={30} />
-                  ) : (
-                    <Clock3 size={28} />
-                  )}
-                  <div>
-                    <small>
-                      {task.document_number
-                        ? "Документ выпущен"
-                        : task.status === "ACCEPTED"
-                          ? "Принято сервисом"
-                          : "Задание сохранено"}
-                    </small>
-                    <strong>
-                      {task.document_number
-                        ? "№ " + task.document_number
-                        : "Ожидаем выпуск"}
-                    </strong>
+                {task.rejection ? (
+                  <div className="result rejected">
+                    <AlertCircle />
+                    <div>
+                      <small>Документ не выпущен</small>
+                      <strong>Отклонено</strong>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div
+                    className={
+                      "result " + (task.document_number ? "issued" : "")
+                    }
+                    aria-live="polite"
+                  >
+                    {task.document_number ? (
+                      <FileCheck2 size={30} />
+                    ) : (
+                      <Clock3 size={28} />
+                    )}
+                    <div>
+                      <small>
+                        {task.document_number
+                          ? "Документ выпущен"
+                          : task.status === "ACCEPTED"
+                            ? "Принято сервисом"
+                            : "Задание сохранено"}
+                      </small>
+                      <strong>
+                        {task.document_number
+                          ? "№ " + task.document_number
+                          : "Ожидаем выпуск"}
+                      </strong>
+                    </div>
+                  </div>
+                )}
                 <h3>{task.title}</h3>
                 {task.content && <p className="content">{task.content}</p>}
-                {!task.document_number && (
+                {task.rejection && (
+                  <div className="rejection">
+                    <p>
+                      {user.operator
+                        ? "Окончательный отказ по содержанию. Повторы остановлены."
+                        : task.corrections?.length
+                          ? "Исправление отправлено отдельным поручением."
+                          : task.rejection}
+                    </p>
+                    {!user.operator && !task.corrections?.length && (
+                      <button
+                        className="primary"
+                        onClick={() => {
+                          setCorrection(task);
+                          setOpen(true);
+                        }}
+                      >
+                        Создать исправление
+                      </button>
+                    )}
+                  </div>
+                )}
+                {task.correction_of && (
+                  <button
+                    className="related"
+                    onClick={() => related(task.correction_of!)}
+                  >
+                    Открыть исходное задание <ArrowRight />
+                  </button>
+                )}
+                {task.corrections?.map((c) => (
+                  <button
+                    key={c.id}
+                    className="related"
+                    onClick={() => related(c.id)}
+                  >
+                    Исправление ·{" "}
+                    {c.document_number ? "№ " + c.document_number : c.title}{" "}
+                    <ArrowRight />
+                  </button>
+                ))}
+                {!task.document_number && !task.rejection && (
                   <p>Повторно отправлять задание не нужно.</p>
                 )}
                 <dl>
@@ -429,6 +646,7 @@ function Workspace({
         </div>
         {report && (
           <p className="note">
+            {stats.generated && <>Сформирован {date(stats.generated)} UTC. </>}
             Поздние подтверждения могут изменить итог за прошлые периоды.
           </p>
         )}
@@ -436,9 +654,11 @@ function Workspace({
       {open && (
         <Create
           storage={draftKey}
+          original={correction}
           close={() => setOpen(false)}
           done={(id) => {
             setOpen(false);
+            setPage(1);
             select(id);
             setQuery("");
             refresh(rev + 1);
@@ -450,6 +670,11 @@ function Workspace({
 }
 
 const eventLabels: Record<string, string> = {
+  DEFERRED: "Разбор отложен",
+  REJECTED: "Отказ по содержанию",
+  CORRECTED: "Создано исправление",
+  CHECK_STALE: "При сверке получены устаревшие сведения",
+  CALLBACK_STALE: "Устаревшее событие пропущено",
   CREATED: "Задание сохранено",
   SEND: "Отправка поручения",
   CHECK: "Запрос состояния",
@@ -457,7 +682,6 @@ const eventLabels: Record<string, string> = {
   CHECK_APPLIED: "Состояние получено при сверке",
   CALLBACK_APPLIED: "Получен результат выпуска",
   CALLBACK_IGNORED: "Повтор результата без изменений",
-  CALLBACK_STALE: "Устаревшее событие пропущено",
   CHECK_IGNORED: "Изменений нет",
   EXPIRED: "Срок попытки истёк",
   ABSENT: "Операция не найдена в реестре",
@@ -473,6 +697,34 @@ const eventLabels: Record<string, string> = {
 function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [revision, setRevision] = useState<number>();
+  const [minutes, setMinutes] = useState(15);
+  const [reason, setReason] = useState("");
+  async function defer(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy || !reason.trim()) return;
+    setBusy(true);
+    try {
+      await api("tasks/" + task.id + "/defer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ revision, minutes, reason: reason.trim() }),
+      });
+      setRevision(undefined);
+      setReason("");
+      setMessage("");
+    } catch (error) {
+      setMessage(
+        String(error) === "Error: 409"
+          ? "Состояние изменилось. Проверьте карточку."
+          : "Не удалось отложить разбор.",
+      );
+      setRevision(undefined);
+    } finally {
+      setBusy(false);
+      refresh();
+    }
+  }
   async function retry() {
     setBusy(true);
     try {
@@ -495,15 +747,75 @@ function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
   }
   return (
     <div className="exchange">
+      {task.problem && (
+        <div className={"problem " + (task.deferred ? "snoozed" : "")}>
+          <strong>{problems[task.problem]}</strong>
+          {task.deferred && task.deferred_until && (
+            <>
+              <div>Отложено до {date(task.deferred_until)} UTC</div>
+              <p>{task.defer_reason}</p>
+            </>
+          )}
+          {!task.deferred &&
+            (revision === undefined ? (
+              <button
+                className="later"
+                onClick={() => {
+                  setRevision(task.revision);
+                  setMessage("");
+                }}
+              >
+                <AlarmClock />
+                Отложить разбор
+              </button>
+            ) : (
+              <form onSubmit={defer}>
+                <div className="options">
+                  {[5, 15, 30, 60].map((m) => (
+                    <button
+                      type="button"
+                      aria-pressed={minutes === m}
+                      key={m}
+                      onClick={() => setMinutes(m)}
+                    >
+                      {m} мин
+                    </button>
+                  ))}
+                </div>
+                <label>
+                  Причина отсрочки
+                  <textarea
+                    required
+                    maxLength={500}
+                    rows={2}
+                    placeholder="Что нужно проверить?"
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                  />
+                </label>
+                <button
+                  type="submit"
+                  className="primary"
+                  disabled={busy || !reason.trim()}
+                >
+                  Отложить на {minutes} мин
+                </button>
+                <button type="button" onClick={() => setRevision(undefined)}>
+                  Отмена
+                </button>
+              </form>
+            ))}
+        </div>
+      )}
       {task.next_at && (
         <>
           <button className="primary" disabled={busy} onClick={retry}>
             Сверить и повторить при необходимости
           </button>
-          <small role="status">{message}</small>
           {task.failures > 0 && <small>Ошибок подряд · {task.failures}</small>}
         </>
       )}
+      {message && <small role="status">{message}</small>}
       <details>
         <summary>История обмена · {task.events?.length}</summary>
         <ol>
@@ -519,9 +831,15 @@ function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
                       ? "Запоздалый ответ пропущен"
                       : e.kind)}
                   <small>
-                    {e.actor === "operator" ? "Оператор" : e.kind === "CREATED" ? "Инициатор" : "Система"}
+                    {e.actor === "operator"
+                      ? "Оператор"
+                      : e.kind === "CREATED"
+                        ? "Инициатор"
+                        : "Система"}
                     {e.correlation_id && " · " + e.correlation_id.slice(0, 8)}
                   </small>
+                  {e.note && <small>{e.note}</small>}
+                  {e.deadline && <small>До {date(e.deadline)} UTC</small>}
                 </span>
               </li>
             ))}
@@ -532,10 +850,12 @@ function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
 }
 
 function Create({
+  original,
   storage,
   close,
   done,
 }: {
+  original?: Task;
   storage: string;
   close: () => void;
   done: (id: string) => void;
@@ -555,6 +875,7 @@ function Create({
     const form = new FormData(event.currentTarget);
     const draft = pending || {
       key: crypto.randomUUID(),
+      correctionOf: original?.id,
       title: String(form.get("title")).trim(),
       content: String(form.get("content")).trim(),
     };
@@ -571,6 +892,9 @@ function Create({
         headers: {
           "Content-Type": "application/json",
           "Idempotency-Key": draft.key,
+          ...(draft.correctionOf
+            ? { "X-Correction-Of": draft.correctionOf }
+            : {}),
         },
         body: JSON.stringify({ title: draft.title, content: draft.content }),
         signal: AbortSignal.timeout(10000),
@@ -592,7 +916,11 @@ function Create({
     <dialog ref={modal} onCancel={close}>
       <form onSubmit={submit}>
         <div className="intro">
-          <h2>Новое задание</h2>
+          <h2>
+            {original || pending?.correctionOf
+              ? "Исправление документа"
+              : "Новое задание"}
+          </h2>
           <button type="button" onClick={close} aria-label="Закрыть">
             <X />
           </button>
@@ -605,7 +933,7 @@ function Create({
             required
             maxLength={120}
             readOnly={!!pending}
-            defaultValue={pending?.title}
+            defaultValue={pending?.title ?? original?.title}
             placeholder="Например, акт приёма работ"
           />
         </label>
@@ -617,7 +945,7 @@ function Create({
             required
             maxLength={4000}
             readOnly={!!pending}
-            defaultValue={pending?.content}
+            defaultValue={pending?.content ?? original?.content}
             placeholder="Введите текст документа"
           />
         </label>
