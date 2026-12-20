@@ -21,29 +21,40 @@ class Tasks {
 
     @Transactional
     public UUID create(String owner, UUID key, Peer.Request body) {
+        return create(owner,key,body,null);
+    }
+
+    @Transactional
+    public UUID create(String owner, UUID key, Peer.Request body, UUID correctionOf) {
+        if (correctionOf!=null && !Boolean.TRUE.equals(db.queryForObject("""
+                select exists(select 1 from tasks where id=? and owner_id=? and status='REJECTED')
+                """,Boolean.class,correctionOf,owner))) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }
         if (body.title() == null || body.title().isBlank() || body.title().length()>120 ||
                 body.content() == null || body.content().isBlank() || body.content().length()>4000) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
         UUID id = UUID.randomUUID();
         int inserted = db.update("""
-                insert into tasks(id,owner_id,request_key,title,content) values(?,?,?,?,?)
+                insert into tasks(id,owner_id,request_key,title,content,correction_of) values(?,?,?,?,?,?)
                 on conflict(owner_id,request_key) do nothing
-                """, id, owner, key, body.title(), body.content());
+                """, id, owner, key, body.title(), body.content(),correctionOf);
         if (inserted == 1) {
             audit(id,"CREATED",key,owner,null);
+            if (correctionOf!=null) audit(correctionOf,"CORRECTED",id,owner,null);
             return id;
         }
         return db.query("""
-                select id from tasks where owner_id=? and request_key=? and title=? and content=?
-                """, (rs, i) -> rs.getObject(1,UUID.class), owner,key,body.title(),body.content())
+                select id from tasks where owner_id=? and request_key=? and title=? and content=? and correction_of is not distinct from ?::uuid
+                """, (rs, i) -> rs.getObject(1,UUID.class), owner,key,body.title(),body.content(),correctionOf)
                 .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT));
     }
 
     record Work(UUID id, String action, UUID attempt, Peer.Request body) {}
 
     private record State(long version, Long number, Instant issued, UUID attempt,
-                         boolean busy, int failures, boolean discrepancy) {
+                         boolean busy, int failures, boolean discrepancy, boolean rejected, boolean unreadable) {
         boolean owns(UUID token) {
             return busy && attempt.equals(token);
         }
@@ -56,7 +67,8 @@ class Tasks {
             Timestamp issued = rs.getTimestamp("issued_at");
             return new State(rs.getLong("external_version"), rs.getObject("document_number",Long.class),
                     issued == null ? null : issued.toInstant(), rs.getObject("active_attempt",UUID.class),
-                    rs.getBoolean("busy"),rs.getInt("failures"),rs.getBoolean("discrepancy"));
+                    rs.getBoolean("busy"),rs.getInt("failures"),rs.getBoolean("discrepancy"),
+                    "REJECTED".equals(rs.getString("status")),rs.getBoolean("unreadable"));
         }, id).stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
 
@@ -91,7 +103,7 @@ class Tasks {
         String outcome;
         if (state.busy()) {
             outcome = "BUSY";
-        } else if (state.version()==2 && !state.discrepancy()) {
+        } else if ((state.version()==2 || state.rejected()) && !state.discrepancy() && !state.unreadable()) {
             outcome = "FINISHED";
         } else {
             db.update("update tasks set next_action='CHECK',next_at=now() where id=?",id);
@@ -99,6 +111,72 @@ class Tasks {
         }
         audit(id,"MANUAL_"+outcome,state.attempt(),operator,null);
         return outcome;
+    }
+
+    @Transactional
+    public void defer(UUID id, int minutes, String reason, Long revision, String operator) {
+        if (!java.util.Set.of(5,15,30,60).contains(minutes) || reason==null || reason.isBlank()
+                || reason.length()>500 || revision==null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        }
+        lock(id);
+        var deadlines = db.queryForList("""
+                update tasks t set deferred_until=clock_timestamp()+?*interval '1 minute',
+                    defer_reason=?,revision=t.revision+1
+                from task_overview q where q.id=t.id and t.id=? and t.revision=?
+                    and q.problem is not null and not q.deferred
+                returning t.deferred_until
+                """,Timestamp.class,minutes,reason.strip(),id,revision);
+        if (deadlines.isEmpty()) throw new ResponseStatusException(HttpStatus.CONFLICT);
+        db.update("""
+                insert into history(task_id,kind,actor,note,deadline) values (?,'DEFERRED',?,?,?)
+                """,id,operator,reason.strip(),deadlines.get(0));
+    }
+
+    @Transactional
+    public void rejected(Work work) {
+        var state=lock(work.id());
+        if (!state.owns(work.attempt())) {
+            audit(work.id(),"REJECTION_LATE",work.attempt(),"system",null);
+            return;
+        }
+        if (state.version()>0 && !state.rejected()) {
+            postpone(work.id(),state,true);
+            audit(work.id(),"CONFLICT",work.attempt(),"system",null);
+            return;
+        }
+        db.update("""
+                update tasks set status='REJECTED',rejection=?,external_version=2,
+                    active_attempt=null,locked_until=null,next_action=null,next_at=null,failures=0,
+                    discrepancy=false,unreadable=false,deferred_until=null,defer_reason=null,revision=revision+1
+                where id=?
+                ""","Замените пометку [УТОЧНИТЬ] в тексте документа и отправьте исправление.",work.id());
+        audit(work.id(),"REJECTED",work.attempt(),"system",2L);
+    }
+
+    @Transactional
+    public void invalid(UUID id, byte[] raw, Work work) {
+        if (id==null) {
+            db.update("insert into unreadable_messages(raw_body) values (?)",raw);
+            return;
+        }
+        var state=lock(id);
+        db.update("insert into unreadable_messages(task_id,raw_body) values (?,?)",id,raw);
+        if (work!=null && !state.owns(work.attempt())) {
+            audit(id,"INVALID_LATE",work.attempt(),"system",null);
+            return;
+        }
+        flagInvalid(id,work!=null || !state.busy());
+        audit(id,"INVALID_RESULT",work==null ? null : work.attempt(),"system",null);
+    }
+
+    private void flagInvalid(UUID id, boolean release) {
+        db.update("""
+                update tasks set unreadable=true,deferred_until=null,defer_reason=null,revision=revision+1,
+                    next_action='CHECK',next_at=now()+interval '10 seconds',
+                    active_attempt=case when ? then null else active_attempt end,
+                    locked_until=case when ? then null else locked_until end where id=?
+                """,release,release,id);
     }
 
     @Transactional
@@ -131,9 +209,7 @@ class Tasks {
         if (version!=2 || result.number()==null || result.number()<1 ||
                 result.issuedAt()==null || result.eventId()==null) {
             audit(id,"INVALID_RESULT",correlation,source,version);
-            if (!callback) postpone(id,state,false);
-            else if (state.version()<2 && !state.busy())
-                db.update("update tasks set next_action='CHECK', next_at=now() where id=?",id);
+            flagInvalid(id,!callback || !state.busy());
             return;
         }
 
@@ -144,7 +220,8 @@ class Tasks {
             if (callback) {
                 // A notification cannot erase the last confirmed result or steal a worker's lease.
                 db.update("""
-                        update tasks set discrepancy=true,next_action='CHECK',
+                        update tasks set discrepancy=true,deferred_until=null,defer_reason=null,
+                        revision=revision+1,next_action='CHECK',
                         next_at=coalesce(next_at,now()) where id=?
                         """,id);
             } else {
@@ -153,11 +230,12 @@ class Tasks {
             return;
         }
 
-        if (state.version()<2 || (state.discrepancy() && source.equals("CHECK"))) {
+        if (state.version()<2 || ((state.discrepancy() || state.unreadable()) && source.equals("CHECK"))) {
             db.update("""
                     update tasks set status='ISSUED',document_number=?,issued_at=?,external_version=2,
                     active_attempt=null,locked_until=null,next_action=null,next_at=null,
-                    failures=0,discrepancy=false where id=?
+                    failures=0,discrepancy=false,unreadable=false,deferred_until=null,defer_reason=null,
+                    revision=revision+1 where id=?
                     """, result.number(),Timestamp.from(result.issuedAt()),id);
             audit(id,state.version()<2 ? source+"_APPLIED" : "RECONCILED",correlation,source,version);
         } else {
@@ -186,7 +264,7 @@ class Tasks {
             return;
         }
         boolean absent = reason.equals("ABSENT") && work.action().equals("CHECK");
-        if (absent && state.version()==0 && !state.discrepancy()) {
+        if (absent && state.version()==0 && !state.discrepancy() && !state.unreadable()) {
             db.update("""
                     update tasks set next_action='SEND',next_at=now(),active_attempt=null,
                         locked_until=null where id=?
@@ -200,9 +278,12 @@ class Tasks {
     private void postpone(UUID id, State state, boolean conflict) {
         db.update("""
                 update tasks set active_attempt=null,locked_until=null,failures=failures+1,
+                    deferred_until=case when ? then null else deferred_until end,
+                    defer_reason=case when ? then null else defer_reason end,
+                    revision=revision+case when ? then 1 else 0 end,
                     discrepancy=discrepancy or ?,next_action='CHECK',
                     next_at=clock_timestamp()+? * interval '1 second' where id=?
-                """,conflict,Retry.delay(state.failures()),id);
+                """,conflict,conflict,conflict,conflict,Retry.delay(state.failures()),id);
     }
 
     private void audit(UUID id, String kind, UUID correlation, String actor, Long version) {

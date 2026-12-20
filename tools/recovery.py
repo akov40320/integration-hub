@@ -79,12 +79,14 @@ class Stack:
         self.login("anna")
 
     def request(self, route, data=None, key=None, *, issuer=False, method=None,
-                service=False, status=200):
+                service=False, status=200, correction=None):
         headers = {"Content-Type":"application/json","X-Hub":"1"}
         if service:
             headers["Authorization"] = "Bearer " + self.env["SERVICE_TOKEN"]
         if key:
             headers["Idempotency-Key"] = str(key)
+        if correction:
+            headers["X-Correction-Of"] = str(correction)
         req = Request((self.issuer if issuer else self.hub) + route,
                       None if data is None else json.dumps(data).encode(),headers,method=method)
         try:

@@ -12,7 +12,7 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 @Profile("issuer")
 class Issuance {
-    record Simulation(boolean offline, boolean loseNextReply, int delaySeconds) {}
+    record Simulation(boolean offline, boolean loseNextReply, int delaySeconds, boolean brokenNotification) {}
     record Delivery(UUID id, UUID token, int failures) {}
 
     private final JdbcTemplate db;
@@ -24,7 +24,7 @@ class Issuance {
     Simulation mode() {
         return db.queryForObject("select * from simulation", (rs,i) ->
                 new Simulation(rs.getBoolean("offline"),rs.getBoolean("lose_next_reply"),
-                        rs.getInt("delay_seconds")));
+                        rs.getInt("delay_seconds"),rs.getBoolean("broken_notification")));
     }
 
     @Transactional
@@ -32,9 +32,10 @@ class Issuance {
         var config = mode();
         if (config.offline()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
         int inserted = db.update("""
-                insert into operations(id,title,content,delay_seconds) values (?,?,?,?)
+                insert into operations(id,title,content,delay_seconds,rejected,broken_notification) values (?,?,?,?,?,?)
                 on conflict(id) do nothing
-                """, id,body.title(),body.content(),config.delaySeconds());
+                """, id,body.title(),body.content(),config.delaySeconds(),
+                body.content().contains("[УТОЧНИТЬ]"), config.brokenNotification());
         if (inserted==0) {
             if (!Boolean.TRUE.equals(db.queryForObject("""
                     select title=? and content=? from operations where id=?
@@ -43,6 +44,7 @@ class Issuance {
             }
             return false;
         }
+        if (body.content().contains("[УТОЧНИТЬ]")) return false;
         // Only a new operation consumes the one-shot fault. Commit before withholding the response.
         if (config.loseNextReply() && db.update("""
                 update simulation set lose_next_reply=false where lose_next_reply
@@ -58,7 +60,7 @@ class Issuance {
     public void issue() {
         if (mode().offline()) return;
         var ids = db.queryForList("""
-                select id from operations o where accepted_at <= now() - interval '3 seconds'
+                select id from operations o where not rejected and accepted_at <= now() - interval '3 seconds'
                 and not exists(select 1 from documents d where d.operation_id=o.id)
                 order by accepted_at limit 20 for update skip locked
                 """, UUID.class);

@@ -21,15 +21,15 @@ def control(path, data, method):
         return res.read().decode()
 
 
-def configure(*, offline=False, lose=False, delay=0):
+def configure(*, offline=False, lose=False, delay=0, broken=False):
     return control("/demo/simulation", {
-        "offline": offline, "loseNextReply": lose, "delaySeconds": delay
+        "offline": offline, "loseNextReply": lose, "delaySeconds": delay, "brokenNotification": broken
     }, "PUT")
 
 
-def replay(operation, stale=False):
+def replay(operation, stale=False, broken=False):
     op = uuid.UUID(str(operation))
-    control(f"/demo/replay/{op}?stale={str(stale).lower()}", {}, "POST")
+    control(f"/demo/replay/{op}?stale={str(stale).lower()}&broken={str(broken).lower()}", {}, "POST")
 
 
 if __name__ == "__main__":
@@ -39,17 +39,19 @@ if __name__ == "__main__":
     commands.add_parser("offline")
     fault = commands.add_parser("configure")
     fault.add_argument("--lose-next-reply",action="store_true")
+    fault.add_argument("--broken", action="store_true")
     fault.add_argument("--delay",type=int,default=0,help="Seconds to hold new notifications (0..3600)")
     resend = commands.add_parser("replay")
     resend.add_argument("id",type=uuid.UUID)
     resend.add_argument("--stale",action="store_true")
+    resend.add_argument("--broken",action="store_true")
     args = cli.parse_args()
     if args.action=="replay":
-        replay(args.id,args.stale)
+        replay(args.id,args.stale,args.broken)
         print("Acknowledged",args.id)
     elif args.action=="configure":
         if not 0 <= args.delay <= 3600:
             cli.error("Delay must be between 0 and 3600 seconds")
-        print(configure(lose=args.lose_next_reply,delay=args.delay))
+        print(configure(lose=args.lose_next_reply,delay=args.delay,broken=args.broken))
     else:
         print(configure(offline=args.action=="offline"))
