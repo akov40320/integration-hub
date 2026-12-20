@@ -28,7 +28,15 @@ type Task = {
   issued_at: string;
   document_number: number;
   content?: string;
-  events?: { kind: string; at: string }[];
+  failures: number;
+  discrepancy: boolean;
+  next_at?: string;
+  events?: {
+    kind: string;
+    at: string;
+    correlation_id?: string;
+    actor: string;
+  }[];
 };
 const people = {
   anna: "Анна Волкова",
@@ -391,6 +399,18 @@ function Workspace({
                     </button>
                   </dd>
                 </dl>
+                {task.discrepancy && (
+                  <p role="alert">
+                    Сведения расходятся. Выполняется сверка с реестром.
+                  </p>
+                )}
+                {user.operator && (
+                  <ExchangeInfo
+                    key={task.id}
+                    task={task}
+                    refresh={() => refresh((n) => n + 1)}
+                  />
+                )}
                 <a
                   href={"http://127.0.0.1:18081/registry?id=" + task.id}
                   target="_blank"
@@ -426,6 +446,88 @@ function Workspace({
         />
       )}
     </>
+  );
+}
+
+const eventLabels: Record<string, string> = {
+  CREATED: "Задание сохранено",
+  SEND: "Отправка поручения",
+  CHECK: "Запрос состояния",
+  SEND_APPLIED: "Ответ сервиса принят",
+  CHECK_APPLIED: "Состояние получено при сверке",
+  CALLBACK_APPLIED: "Получен результат выпуска",
+  CALLBACK_IGNORED: "Повтор результата без изменений",
+  CALLBACK_STALE: "Устаревшее событие пропущено",
+  CHECK_IGNORED: "Изменений нет",
+  EXPIRED: "Срок попытки истёк",
+  ABSENT: "Операция не найдена в реестре",
+  UNCONFIRMED: "Ответ не получен",
+  INVALID_RESULT: "Некорректный ответ",
+  CONFLICT: "Обнаружено расхождение",
+  RECONCILED: "Расхождение устранено",
+  MANUAL_QUEUED: "Оператор запросил сверку",
+  MANUAL_BUSY: "Запрос оператора во время обработки",
+  MANUAL_FINISHED: "Выпуск уже подтверждён",
+};
+
+function ExchangeInfo({ task, refresh }: { task: Task; refresh: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  async function retry() {
+    setBusy(true);
+    try {
+      const { outcome } = await api("tasks/" + task.id + "/retry", {
+        method: "POST",
+      });
+      setMessage(
+        outcome === "BUSY"
+          ? "Обработка уже идёт"
+          : outcome === "FINISHED"
+            ? "Выпуск уже подтверждён"
+            : "Сверка запланирована",
+      );
+      refresh();
+    } catch {
+      setMessage("Не удалось подтвердить команду. Проверьте историю.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="exchange">
+      {task.next_at && (
+        <>
+          <button className="primary" disabled={busy} onClick={retry}>
+            Сверить и повторить при необходимости
+          </button>
+          <small role="status">{message}</small>
+          {task.failures > 0 && <small>Ошибок подряд · {task.failures}</small>}
+        </>
+      )}
+      <details>
+        <summary>История обмена · {task.events?.length}</summary>
+        <ol>
+          {task.events
+            ?.slice()
+            .reverse()
+            .map((e, i) => (
+              <li key={i} title={e.correlation_id}>
+                <time>{new Date(e.at).toISOString().slice(11, 19)}</time>
+                <span>
+                  {eventLabels[e.kind] ||
+                    (e.kind.endsWith("_LATE")
+                      ? "Запоздалый ответ пропущен"
+                      : e.kind)}
+                  <small>
+                    {e.actor === "operator" ? "Оператор" : e.kind === "CREATED" ? "Инициатор" : "Система"}
+                    {e.correlation_id && " · " + e.correlation_id.slice(0, 8)}
+                  </small>
+                </span>
+              </li>
+            ))}
+        </ol>
+      </details>
+    </div>
   );
 }
 

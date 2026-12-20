@@ -510,3 +510,32 @@ form .primary {
     gap: 10px;
   }
 }
+.exchange .primary {
+  font-size: 13px;
+  white-space: normal;
+  width: 100%;
+}
+.exchange details {
+  margin: 16px 0;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.exchange summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.exchange ol {
+  margin: 12px 0 0;
+  padding: 0;
+  max-height: 270px;
+  overflow: auto;
+}
+.exchange li {
+  display: flex;
+  font-size: 13px;
+  padding: 7px 0;
+  gap: 14px;
+}
+.exchange time {
+  font-variant-numeric: tabular-nums;
+}
