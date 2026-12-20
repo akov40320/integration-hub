@@ -38,7 +38,7 @@ class Tasks {
         UUID id = UUID.randomUUID();
         int inserted = db.update("""
                 insert into tasks(id,owner_id,request_key,title,content,correction_of) values(?,?,?,?,?,?)
-                on conflict(owner_id,request_key) do nothing
+                on conflict do nothing
                 """, id, owner, key, body.title(), body.content(),correctionOf);
         if (inserted == 1) {
             audit(id,"CREATED",key,owner,null);
@@ -83,14 +83,14 @@ class Tasks {
         UUID id = ids.get(0);
         State state = lock(id);
         if (state.attempt()!=null) audit(id,"EXPIRED",state.attempt(),"system",null);
-        UUID token = UUID.randomUUID();
+        UUID token = db.queryForObject("select coalesce(manual_attempt,gen_random_uuid()) from tasks where id=?",UUID.class,id);
         Work work = db.queryForObject("""
                 select next_action,title,content from tasks where id=?
                 """, (rs,i) -> new Work(id,rs.getString(1),token,
                         new Peer.Request(rs.getString(2),rs.getString(3))),id);
         // Any interruption after commit must resume with GET, never a blind PUT.
         db.update("""
-                update tasks set active_attempt=?, locked_until=clock_timestamp()+interval '10 seconds',
+                update tasks set manual_attempt=null, active_attempt=?, locked_until=clock_timestamp()+interval '10 seconds',
                     next_action='CHECK' where id=?
                 """,token,id);
         audit(id,work.action(),token,"system",null);
@@ -101,15 +101,20 @@ class Tasks {
     public String expedite(UUID id, String operator) {
         State state = lock(id);
         String outcome;
+        UUID correlation = state.attempt();
         if (state.busy()) {
             outcome = "BUSY";
         } else if ((state.version()==2 || state.rejected()) && !state.discrepancy() && !state.unreadable()) {
-            outcome = "FINISHED";
+            outcome = state.rejected() ? "REJECTED" : "ISSUED";
         } else {
-            db.update("update tasks set next_action='CHECK',next_at=now() where id=?",id);
+            correlation = db.queryForObject("""
+                    update tasks set next_action='CHECK',next_at=now(),
+                        manual_attempt=coalesce(manual_attempt,gen_random_uuid())
+                    where id=? returning manual_attempt
+                    """,UUID.class,id);
             outcome = "QUEUED";
         }
-        audit(id,"MANUAL_"+outcome,state.attempt(),operator,null);
+        audit(id,"MANUAL_"+outcome,correlation,operator,null);
         return outcome;
     }
 
@@ -142,12 +147,12 @@ class Tasks {
         }
         if (state.version()>0 && !state.rejected()) {
             postpone(work.id(),state,true);
-            audit(work.id(),"CONFLICT",work.attempt(),"system",null);
+            evidence(work.id(),"CONFLICT",work.attempt(),work.action(),null,"REJECTED");
             return;
         }
         db.update("""
                 update tasks set status='REJECTED',rejection=?,external_version=2,
-                    active_attempt=null,locked_until=null,next_action=null,next_at=null,failures=0,
+                    active_attempt=null,locked_until=null,manual_attempt=null,next_action=null,next_at=null,failures=0,
                     discrepancy=false,unreadable=false,deferred_until=null,defer_reason=null,revision=revision+1
                 where id=?
                 ""","Замените пометку [УТОЧНИТЬ] в тексте документа и отправьте исправление.",work.id());
@@ -166,17 +171,18 @@ class Tasks {
             audit(id,"INVALID_LATE",work.attempt(),"system",null);
             return;
         }
-        flagInvalid(id,work!=null || !state.busy());
+        flagInvalid(id,work!=null,!state.busy() || work!=null);
         audit(id,"INVALID_RESULT",work==null ? null : work.attempt(),"system",null);
     }
 
-    private void flagInvalid(UUID id, boolean release) {
+    private void flagInvalid(UUID id, boolean response, boolean release) {
         db.update("""
                 update tasks set unreadable=true,deferred_until=null,defer_reason=null,revision=revision+1,
-                    next_action='CHECK',next_at=now()+interval '10 seconds',
+                    next_action='CHECK',
+                    next_at=least(case when ? then null else next_at end, now()+interval '10 seconds'),
                     active_attempt=case when ? then null else active_attempt end,
                     locked_until=case when ? then null else locked_until end where id=?
-                """,release,release,id);
+                """,response,release,release,id);
     }
 
     @Transactional
@@ -193,7 +199,7 @@ class Tasks {
         if (version==1 && result.number()==null && result.issuedAt()==null) {
             if (state.version()==2) {
                 if (!callback) postpone(id,state,true);
-                audit(id,source+"_STALE",correlation,source,version);
+                evidence(id,source+"_STALE",correlation,source,result,"ACCEPTED");
                 return;
             }
             if (!callback || state.version()==0) {
@@ -209,14 +215,14 @@ class Tasks {
         if (version!=2 || result.number()==null || result.number()<1 ||
                 result.issuedAt()==null || result.eventId()==null) {
             audit(id,"INVALID_RESULT",correlation,source,version);
-            flagInvalid(id,!callback || !state.busy());
+            flagInvalid(id,!callback,!callback || !state.busy());
             return;
         }
 
         boolean matches = state.version()<2 || (result.number().equals(state.number())
                 && result.issuedAt().equals(state.issued()));
         if (!matches || !register(result)) {
-            audit(id,"CONFLICT",correlation,source,version);
+            evidence(id,"CONFLICT",correlation,source,result,"ISSUED");
             if (callback) {
                 // A notification cannot erase the last confirmed result or steal a worker's lease.
                 db.update("""
@@ -231,13 +237,13 @@ class Tasks {
         }
 
         if (state.version()<2 || ((state.discrepancy() || state.unreadable()) && source.equals("CHECK"))) {
+            evidence(id,state.version()<2 ? source+"_APPLIED" : "RECONCILED",correlation,source,result,"ISSUED");
             db.update("""
                     update tasks set status='ISSUED',document_number=?,issued_at=?,external_version=2,
-                    active_attempt=null,locked_until=null,next_action=null,next_at=null,
+                    active_attempt=null,locked_until=null,manual_attempt=null,next_action=null,next_at=null,
                     failures=0,discrepancy=false,unreadable=false,deferred_until=null,defer_reason=null,
                     revision=revision+1 where id=?
                     """, result.number(),Timestamp.from(result.issuedAt()),id);
-            audit(id,state.version()<2 ? source+"_APPLIED" : "RECONCILED",correlation,source,version);
         } else {
             audit(id,source+"_IGNORED",correlation,source,version);
         }
@@ -272,7 +278,11 @@ class Tasks {
         } else {
             postpone(id,state,absent || reason.equals("CONFLICT"));
         }
-        audit(id,reason,work.attempt(),"system",null);
+        if (reason.equals("CONFLICT") || absent) {
+            evidence(id,reason,work.attempt(),work.action(),null,reason);
+        } else {
+            audit(id,reason,work.attempt(),"system",null);
+        }
     }
 
     private void postpone(UUID id, State state, boolean conflict) {
@@ -284,6 +294,21 @@ class Tasks {
                     discrepancy=discrepancy or ?,next_action='CHECK',
                     next_at=clock_timestamp()+? * interval '1 second' where id=?
                 """,conflict,conflict,conflict,conflict,Retry.delay(state.failures()),id);
+    }
+
+    // Capture both sides before changing the confirmed outcome. No document text in history.
+    private void evidence(UUID id, String kind, UUID correlation, String source,
+                          Peer.Result result, String incoming) {
+        db.update("""
+                insert into history(task_id,kind,actor,correlation_id,external_version,source,
+                    prior_status,prior_number,prior_issued_at,incoming_status,incoming_number,
+                    incoming_issued_at,incoming_event)
+                select id,?,'system',?,?,?,status,document_number,issued_at,?,?,?,?
+                from tasks where id=?
+                """,kind,correlation,result==null ? null : result.version(),source,incoming,
+                result==null ? null : result.number(),
+                result==null || result.issuedAt()==null ? null : Timestamp.from(result.issuedAt()),
+                result==null ? null : result.eventId(),id);
     }
 
     private void audit(UUID id, String kind, UUID correlation, String actor, Long version) {

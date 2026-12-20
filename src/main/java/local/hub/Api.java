@@ -66,6 +66,14 @@ class Api {
         return Map.of("id",tasks.create(user.id(),key,body,correctionOf));
     }
 
+    @GetMapping("/submissions/{key}")
+    Object submission(HttpSession session, @PathVariable UUID key) {
+        User user = current(session);
+        if (user.operator()) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        return db.queryForList("select id from tasks where owner_id=? and request_key=?",user.id(),key)
+                .stream().findFirst().orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
     @GetMapping("/tasks")
     Object list(HttpSession session) {
         var user = current(session);
@@ -127,7 +135,8 @@ class Api {
     }
 
     @GetMapping("/tasks/{id}")
-    Object detail(HttpSession session, @PathVariable UUID id) {
+    @Transactional(readOnly=true,isolation=Isolation.REPEATABLE_READ)
+    public Object detail(HttpSession session, @PathVariable UUID id) {
         var user = current(session);
         String fields = user.operator()
                 ? "failures,discrepancy,next_at,revision,problem,deferred,deferred_until,defer_reason,null::text as content"
@@ -137,7 +146,8 @@ class Api {
                 """+fields+" from task_overview where id=? and (owner_id=? or ?)",id,user.id(),user.operator());
         if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND);
         var task = rows.get(0);
-        String columns = user.operator() ? ",actor,correlation_id,external_version,note,deadline" : "";
+        String columns = user.operator() ? ",actor,correlation_id,external_version,note,deadline,source"
+                + ",prior_status,prior_number,prior_issued_at,incoming_status,incoming_number,incoming_issued_at,incoming_event" : "";
         task.put("events",db.queryForList("select kind,at"+columns+" from history where task_id=? order by id",id));
         task.put("corrections",db.queryForList("""
                 select id,title,status,document_number from tasks where correction_of=? order by created_at desc

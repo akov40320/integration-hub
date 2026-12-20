@@ -197,7 +197,7 @@ def run(s):
     outcomes = parallel(8,lambda _: s.request("/api/tasks/"+lost+"/retry",{})["outcome"])
     wait_for("recovered through GET",lambda: s.task(lost)["document_number"])
     assert s.check(lost)==before["number"]
-    assert s.request("/api/tasks/"+lost+"/retry",{})["outcome"]=="FINISHED"
+    assert s.request("/api/tasks/"+lost+"/retry",{})["outcome"]=="ISSUED"
     wait_for("pending notification after restart",lambda: s.evidence(lost)[0]["delivered_at"],65)
     parallel(5, lambda i: s.replay(lost,stale=i==4))
     kinds = [e["kind"] for e in s.task(lost)["events"]]

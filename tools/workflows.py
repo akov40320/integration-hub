@@ -95,26 +95,73 @@ def verify(s):
     s.request("/api/tasks",BODY,uuid.uuid4(),status=404,correction=rejected)
     assert queue("all")["total"]==0
     s.login("anna")
-    key=uuid.uuid4()
-    fixed=s.request("/api/tasks",BODY,key,correction=rejected)["id"]
+    keys = [uuid.uuid4() for _ in range(8)]
+    def replace_once(i):
+        from urllib.error import HTTPError
+        try:
+            return s.request("/api/tasks",BODY,keys[i],correction=rejected)["id"]
+        except HTTPError as exc:
+            if exc.code != 409:
+                raise
+            return None
+    results = parallel(len(keys),replace_once)
+    fixed, = [r for r in results if r]
+    key = keys[results.index(fixed)]
+    lookup = "/api/submissions/" + str(key)
+    assert s.request(lookup)["id"] == fixed
+    assert len(s.task(rejected)["corrections"]) == 1
+    s.login("ivan")
+    s.request(lookup,status=404)
+    s.login("anna")
+    print("PASS one of eight corrections, owner-only pending lookup",flush=True)
     assert s.request("/api/tasks",BODY,key,correction=rejected)["id"]==fixed
     s.request("/api/tasks",BODY,key,status=409)
     assert s.task(fixed)["correction_of"]==rejected
     assert s.task(rejected)["corrections"][0]["id"]==fixed
     wait_for("linked correction",lambda:s.task(fixed)["document_number"])
     s.login("operator")
-    assert s.request("/api/tasks/"+rejected+"/retry",{})["outcome"]=="FINISHED"
+    s.request(lookup,status=403)
+    assert s.request("/api/tasks/"+rejected+"/retry",{})["outcome"]=="REJECTED"
+    assert s.task(rejected)["events"][-1]["kind"] == "MANUAL_REJECTED"
     assert s.task(fixed)["content"] is None and s.evidence(rejected)[0]["executions"]==0
     assert queue("all&q="+rejected)["rows"][0]["corrected"]
     s.check(fixed)
     print("PASS rejection with zero executions, owner-only linked correction and role isolation",flush=True)
 
+    s.login("anna")
+    refusal = dict(BODY, content="[УТОЧНИТЬ]")
+    parent = s.request("/api/tasks",refusal,uuid.uuid4())["id"]
+    wait_for("first refusal", lambda: s.task(parent)["status"]=="REJECTED")
+    child = s.request("/api/tasks",refusal,uuid.uuid4(),correction=parent)["id"]
+    wait_for("second refusal", lambda: s.task(child)["status"]=="REJECTED")
+    s.request("/api/tasks",BODY,uuid.uuid4(),correction=parent,status=409)
+    end = s.request("/api/tasks",BODY,uuid.uuid4(),correction=child)["id"]
+    wait_for("correction chain", lambda: s.task(end)["status"]=="ISSUED")
+    s.check(end)
+    s.login("operator")
+    actual = s.evidence(fixed)[0]
+    wrong = dict(operationId=fixed,version=2,number=990001,
+                 issuedAt="2024-01-02T03:04:05Z",eventId=str(uuid.uuid4()))
+    s.request("/internal/results",wrong,service=True)
+    wait_for("automatic reconciliation",lambda: not s.task(fixed)["discrepancy"])
+    events = s.task(fixed)["events"]
+    conflict, = [e for e in events if e["kind"]=="CONFLICT"]
+    assert conflict["prior_number"] == actual["number"] and conflict["source"]=="CALLBACK"
+    assert conflict["incoming_number"] == 990001 and conflict["incoming_event"]==wrong["eventId"]
+    assert any(e["kind"]=="RECONCILED" and e["source"]=="CHECK" for e in events)
+    s.login("anna")
+    assert all("incoming_number" not in e for e in s.task(fixed)["events"])
+    s.login("operator")
+    print("PASS correction chain, conflict evidence, resolution and privacy",flush=True)
+
     def broken():
         s.request("/demo/replay/"+fixed+"?broken=true",{},issuer=True,service=True)
     broken()
     assert s.task(fixed)["problem"]=="UNREADABLE"
+    due = s.task(fixed)["next_at"]
     postpone(fixed,30)
     broken()
+    assert s.task(fixed)["next_at"] == due
     assert not s.task(fixed)["deferred"] and queue("active")["total"]==1
     assert sql(f"select count(*) from unreadable_messages where task_id='{fixed}'")=="2"
     s.request("/api/tasks/"+fixed+"/retry",{})

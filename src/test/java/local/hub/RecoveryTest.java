@@ -110,7 +110,7 @@ class RecoveryTest {
             callback(issued);
             callback(new Peer.Result(id,1,null,null,UUID.randomUUID()));
             tx.executeWithoutResult(s -> tasks.failed(work,"ABSENT"));
-            assertEquals("FINISHED",tx.execute(s -> tasks.expedite(id,"operator")));
+            assertEquals("ISSUED",tx.execute(s -> tasks.expedite(id,"operator")));
             assertNull(take());
             assertOne();
         }
@@ -179,6 +179,60 @@ class RecoveryTest {
         var next = take();
         tx.executeWithoutResult(s -> tasks.failed(next,"ABSENT"));
         assertTrue(db.queryForObject("select discrepancy and next_action='CHECK' from tasks",Boolean.class));
+    }
+
+    @Test
+    void damagedCallbacksCannotPostponeCheckOrStealLease() {
+        callback(issued);
+        byte[] raw = {123};
+        tx.executeWithoutResult(t -> tasks.invalid(id,raw,null));
+        db.update("update tasks set next_at=now()-interval '1 second'");
+        for (int i=0;i<8;i++) tx.executeWithoutResult(t -> tasks.invalid(id,raw,null));
+        var work = take();
+        assertEquals("CHECK",work.action());
+        tx.executeWithoutResult(t -> tasks.invalid(id,raw,null));
+        assertNull(take());
+        tx.executeWithoutResult(t -> tasks.invalid(id,raw,work));
+        assertNull(take()); // a damaged synchronous response must not create a tight loop
+        tx.executeWithoutResult(t -> tasks.expedite(id,"operator"));
+        var manual = take();
+        assertEquals(manual.attempt(),db.queryForObject(
+                "select correlation_id from history where kind='MANUAL_QUEUED'",UUID.class));
+        tx.executeWithoutResult(t -> tasks.apply(issued,"CHECK",manual.attempt()));
+        assertOne();
+    }
+
+    @Test
+    void rejectionAndManualRetryCannotShowSuccessfulIssue() throws Exception {
+        var work = take();
+        race(() -> tx.executeWithoutResult(t -> tasks.rejected(work)),
+             () -> tx.executeWithoutResult(t -> tasks.expedite(id,"operator")));
+        assertEquals("REJECTED",tx.execute(t -> tasks.expedite(id,"operator")));
+        assertNull(take());
+        assertEquals(0,db.queryForObject("select count(*) from history where kind='MANUAL_ISSUED'",Integer.class));
+    }
+
+    @Test
+    void repeatedConflictsRetainBothSidesAndResolution() {
+        callback(issued);
+        var other = new Peer.Result(id,2,1002L,issued.issuedAt().plusSeconds(5),UUID.randomUUID());
+        callback(other);
+        var check = take();
+        tx.executeWithoutResult(t -> tasks.apply(other,"CHECK",check.attempt()));
+        assertTrue(db.queryForObject("select discrepancy and document_number=1001 from tasks",Boolean.class));
+        tx.executeWithoutResult(t -> tasks.expedite(id,"operator"));
+        var retry = take();
+        tx.executeWithoutResult(t -> tasks.apply(issued,"CHECK",retry.attempt()));
+        assertOne();
+        assertEquals(2,db.queryForObject("""
+                select count(distinct source) from history where kind='CONFLICT'
+                and prior_number=1001 and incoming_number=1002 and incoming_event=?
+                and incoming_issued_at-prior_issued_at=interval '5 seconds'
+                """,Integer.class,other.eventId()));
+        assertEquals(1,db.queryForObject("""
+                select count(*) from history where kind='RECONCILED' and source='CHECK'
+                and incoming_number=1001 and correlation_id=?
+                """,Integer.class,retry.attempt()));
     }
 
     @Test
