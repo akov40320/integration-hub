@@ -1,0 +1,5 @@
+* text=auto
+*.md text eol=lf
+docs/04-system-integration.md -text
+*.py text eol=lf
+*.sh text eol=lf

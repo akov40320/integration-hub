@@ -1,0 +1,24 @@
+# Local evidence and credentials
+.session-data/
+agent-sessions*.zip
+agent-sessions*.tar.gz
+rollout-*.jsonl
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.log
+
+# Build products and editors
+target/
+node_modules/
+dist/
+coverage/
+__pycache__/
+.venv/
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
