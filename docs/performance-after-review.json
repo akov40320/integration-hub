@@ -1,0 +1,497 @@
+{
+  "elapsed_s": 600,
+  "errors": [],
+  "http_ms": {
+    "register": {
+      "n": 6160,
+      "p50": 18.87,
+      "p95": 36.29,
+      "p99": 50.59,
+      "maximum": 120.27
+    },
+    "queue": {
+      "n": 280,
+      "p50": 16.48,
+      "p95": 36.64,
+      "p99": 49.67,
+      "maximum": 89.46
+    },
+    "card": {
+      "n": 7720,
+      "p50": 12.22,
+      "p95": 25.93,
+      "p99": 36.94,
+      "maximum": 83.18
+    },
+    "report": {
+      "n": 1560,
+      "p50": 22.36,
+      "p95": 39.5,
+      "p99": 55.72,
+      "maximum": 108.03
+    },
+    "create": {
+      "n": 360,
+      "p50": 21.55,
+      "p95": 39.5,
+      "p99": 87.05,
+      "maximum": 269.62
+    },
+    "retry": {
+      "n": 79,
+      "p50": 8.38,
+      "p95": 26.56,
+      "p99": 261.36,
+      "maximum": 261.36
+    }
+  },
+  "requests": 16159,
+  "sql": [
+    {
+      "datname": "hub",
+      "calls": 5760,
+      "total_ms": 7088.99,
+      "mean_ms": 1.231,
+      "max_ms": 11.964,
+      "shared_blks_hit": 1757806,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select id,title,status,created_at,document_number,issued_at,discrepancy, exists(select 1 from tasks child where child.correction_of=task_overview.id) corrected, rejection from task_overview where true and owner_id=$1 order by created_at desc,id limit 20 offset $2"
+    },
+    {
+      "datname": "hub",
+      "calls": 1440,
+      "total_ms": 4330.37,
+      "mean_ms": 3.007,
+      "max_ms": 20.864,
+      "shared_blks_hit": 476832,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select id,title,status,created_at,document_number,issued_at,discrepancy, exists(select $5 from tasks child where child.correction_of=task_overview.id) corrected, rejection from task_overview where $6 and owner_id=$1 and status=$7 and (issued_at at time zone $8)::date between $2 and $3 order by issued_at desc,id limit $9 offset $4"
+    },
+    {
+      "datname": "issuer",
+      "calls": 1974,
+      "total_ms": 3432.6,
+      "mean_ms": 1.739,
+      "max_ms": 6.78,
+      "shared_blks_hit": 565983,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select id from operations o where not rejected and accepted_at <= now() - interval $1 and not exists(select $2 from documents d where d.operation_id=o.id) order by accepted_at limit $3 for update skip locked"
+    },
+    {
+      "datname": "hub",
+      "calls": 1440,
+      "total_ms": 2705.19,
+      "mean_ms": 1.879,
+      "max_ms": 12.935,
+      "shared_blks_hit": 419231,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select count(*) from task_overview where $4 and owner_id=$1 and status=$5 and (issued_at at time zone $6)::date between $2 and $3"
+    },
+    {
+      "datname": "hub",
+      "calls": 5760,
+      "total_ms": 2260.05,
+      "mean_ms": 0.392,
+      "max_ms": 16.824,
+      "shared_blks_hit": 396854,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select count(*) from task_overview where true and owner_id=$1"
+    },
+    {
+      "datname": "hub",
+      "calls": 400,
+      "total_ms": 1670.19,
+      "mean_ms": 4.175,
+      "max_ms": 12.905,
+      "shared_blks_hit": 232922,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select id,title,status,created_at,document_number,issued_at,discrepancy, exists(select $2 from tasks child where child.correction_of=task_overview.id) corrected, problem,deferred,deferred_until from task_overview where $3 order by created_at desc,id limit $4 offset $1"
+    },
+    {
+      "datname": "hub",
+      "calls": 800,
+      "total_ms": 1005.78,
+      "mean_ms": 1.257,
+      "max_ms": 9.659,
+      "shared_blks_hit": 232910,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select count(*) filter(where not deferred) active,count(*) filter(where deferred) deferred from task_overview where problem is not null"
+    },
+    {
+      "datname": "hub",
+      "calls": 7200,
+      "total_ms": 411.33,
+      "mean_ms": 0.057,
+      "max_ms": 9.355,
+      "shared_blks_hit": 22345,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select id,title,status,created_at,document_number,issued_at,rejection,correction_of, content,discrepancy,failures,next_at from task_overview where id=$1 and (owner_id=$2 or $3)"
+    },
+    {
+      "datname": "hub",
+      "calls": 280,
+      "total_ms": 400.19,
+      "mean_ms": 1.429,
+      "max_ms": 8.675,
+      "shared_blks_hit": 81512,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select count(*) from task_overview where $2 and problem is not null and deferred=$1"
+    },
+    {
+      "datname": "hub",
+      "calls": 280,
+      "total_ms": 383.91,
+      "mean_ms": 1.371,
+      "max_ms": 6.713,
+      "shared_blks_hit": 81512,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select id,title,status,created_at,document_number,issued_at,discrepancy, exists(select $3 from tasks child where child.correction_of=task_overview.id) corrected, problem,deferred,deferred_until from task_overview where $4 and problem is not null and deferred=$1 order by created_at,id limit $5 offset $2"
+    },
+    {
+      "datname": "hub",
+      "calls": 7200,
+      "total_ms": 294.52,
+      "mean_ms": 0.041,
+      "max_ms": 2.515,
+      "shared_blks_hit": 29189,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select kind,at from history where task_id=$1 order by id"
+    },
+    {
+      "datname": "hub",
+      "calls": 7720,
+      "total_ms": 223.77,
+      "mean_ms": 0.029,
+      "max_ms": 1.958,
+      "shared_blks_hit": 15440,
+      "shared_blks_read": 0,
+      "temp_blks_written": 0,
+      "statement": "select id,title,status,document_number from tasks where correction_of=$1 order by created_at desc"
+    }
+  ],
+  "sql_totals": [
+    {
+      "datname": "hub",
+      "total_ms": 22662.43,
+      "temp_blocks_written": 0,
+      "shared_blocks_read": 0
+    },
+    {
+      "datname": "issuer",
+      "total_ms": 3818.49,
+      "temp_blocks_written": 0,
+      "shared_blocks_read": 0
+    }
+  ],
+  "checked_before_outage": 5360,
+  "created_to_issue_ms": {
+    "n": 360,
+    "p50": 3335.97,
+    "p95": 3572.33,
+    "p99": 3622.68,
+    "maximum": 3637.37
+  },
+  "created_to_confirmation_ms": {
+    "n": 360,
+    "p50": 3530.17,
+    "p95": 3810.53,
+    "p99": 3886.6,
+    "maximum": 3903.39
+  },
+  "outage": {
+    "observed_s_remaining": [
+      [
+        0.034,
+        20
+      ],
+      [
+        30.193,
+        19
+      ],
+      [
+        30.458,
+        18
+      ],
+      [
+        31.247,
+        17
+      ],
+      [
+        31.51,
+        16
+      ],
+      [
+        31.773,
+        15
+      ],
+      [
+        32.036,
+        14
+      ],
+      [
+        32.822,
+        13
+      ],
+      [
+        33.346,
+        11
+      ],
+      [
+        33.609,
+        9
+      ],
+      [
+        33.873,
+        8
+      ],
+      [
+        34.664,
+        7
+      ],
+      [
+        34.925,
+        5
+      ],
+      [
+        35.449,
+        4
+      ],
+      [
+        36.237,
+        3
+      ],
+      [
+        36.5,
+        2
+      ],
+      [
+        36.763,
+        1
+      ],
+      [
+        37.292,
+        0
+      ]
+    ],
+    "scheduled_in_s": {
+      "n": 20,
+      "p50": 30.03,
+      "p95": 33.17,
+      "p99": 33.93,
+      "maximum": 33.93
+    },
+    "check_s": {
+      "n": 20,
+      "p50": 30.23,
+      "p95": 33.25,
+      "p99": 33.97,
+      "maximum": 33.97
+    },
+    "send_s": {
+      "n": 20,
+      "p50": 30.25,
+      "p95": 33.26,
+      "p99": 33.99,
+      "maximum": 33.99
+    },
+    "issue_s": {
+      "n": 20,
+      "p50": 33.35,
+      "p95": 36.39,
+      "p99": 37,
+      "maximum": 37
+    }
+  },
+  "checked_after_outage": 5380,
+  "plans": {
+    "register": {
+      "baseline": {
+        "execution_ms": {
+          "n": 21,
+          "p50": 0.89,
+          "p95": 1.15,
+          "p99": 1.22,
+          "maximum": 1.22
+        },
+        "buffer_hits": 322,
+        "scans": [
+          [
+            "Index Scan",
+            "tasks_owner_date",
+            21
+          ],
+          [
+            "Seq Scan",
+            "tasks",
+            5380
+          ]
+        ]
+      },
+      "candidate": {
+        "execution_ms": {
+          "n": 21,
+          "p50": 0.07,
+          "p95": 0.18,
+          "p99": 0.2,
+          "maximum": 0.2
+        },
+        "buffer_hits": 21,
+        "scans": [
+          [
+            "Index Scan",
+            "tasks_owner_date",
+            21
+          ],
+          [
+            "Index Only Scan",
+            "corrections",
+            0
+          ]
+        ]
+      }
+    },
+    "report": {
+      "baseline": {
+        "execution_ms": {
+          "n": 21,
+          "p50": 1.91,
+          "p95": 2.42,
+          "p99": 2.58,
+          "maximum": 2.58
+        },
+        "buffer_hits": 342,
+        "scans": [
+          [
+            "Seq Scan",
+            "tasks",
+            2700
+          ],
+          [
+            "Index Only Scan",
+            "corrections",
+            0
+          ]
+        ]
+      },
+      "candidate": {
+        "execution_ms": {
+          "n": 21,
+          "p50": 0.08,
+          "p95": 0.38,
+          "p99": 0.4,
+          "maximum": 0.4
+        },
+        "buffer_hits": 21,
+        "scans": [
+          [
+            "Index Scan",
+            "tasks_report",
+            21
+          ],
+          [
+            "Index Only Scan",
+            "corrections",
+            0
+          ]
+        ]
+      }
+    },
+    "count": {
+      "baseline": {
+        "execution_ms": {
+          "n": 21,
+          "p50": 0.99,
+          "p95": 1.47,
+          "p99": 1.67,
+          "maximum": 1.67
+        },
+        "buffer_hits": 302,
+        "scans": [
+          [
+            "Seq Scan",
+            "tasks",
+            2700
+          ]
+        ]
+      },
+      "candidate": {
+        "execution_ms": {
+          "n": 21,
+          "p50": 0.67,
+          "p95": 0.89,
+          "p99": 0.95,
+          "maximum": 0.95
+        },
+        "buffer_hits": 302,
+        "scans": [
+          [
+            "Seq Scan",
+            "tasks",
+            2700
+          ]
+        ]
+      }
+    }
+  },
+  "control_ms": {
+    "me": {
+      "serial": {
+        "n": 50,
+        "p50": 3.16,
+        "p95": 22.53,
+        "p99": 28.26,
+        "maximum": 28.26
+      },
+      "burst20": {
+        "n": 200,
+        "p50": 8.98,
+        "p95": 11.99,
+        "p99": 13.94,
+        "maximum": 15.47
+      }
+    },
+    "register": {
+      "serial": {
+        "n": 50,
+        "p50": 6.61,
+        "p95": 30.06,
+        "p99": 31.81,
+        "maximum": 31.81
+      },
+      "burst20": {
+        "n": 200,
+        "p50": 18.12,
+        "p95": 28.39,
+        "p99": 30.8,
+        "maximum": 31.44
+      }
+    },
+    "report": {
+      "serial": {
+        "n": 50,
+        "p50": 9.08,
+        "p95": 31.08,
+        "p99": 35.27,
+        "maximum": 35.27
+      },
+      "burst20": {
+        "n": 200,
+        "p50": 24.78,
+        "p95": 38.59,
+        "p99": 42.25,
+        "maximum": 50.04
+      }
+    }
+  }
+}
